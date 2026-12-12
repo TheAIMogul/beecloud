@@ -21,6 +21,7 @@ h2 .ok{margin-left:auto;font-size:13px;font-weight:500;color:var(--accent)}
 p{margin:8px 0}
 .muted{color:var(--muted)}
 .small{font-size:14px}
+a{color:var(--accent)}
 button,.btn{font:inherit;font-weight:600;border:0;border-radius:8px;padding:10px 16px;background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:none;display:inline-block}
 button.quiet{background:var(--soft);color:var(--ink);font-weight:500}
 button.link{background:none;color:var(--muted);padding:0;font-weight:400;text-decoration:underline;font-size:14px}
