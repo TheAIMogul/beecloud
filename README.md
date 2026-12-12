@@ -24,14 +24,14 @@
 
 [Bee](https://www.bee.computer/) is an Amazon wearable that records your conversations and turns them into summaries, todos and facts. That data lives inside Bee's app. BeeCloud copies all of it into storage you own, keeps it permanently, and gives Claude, Gemini, ChatGPT-style agents and any other MCP tool a way to search it and act on it.
 
-|  |  |
-|---|---|
-| 🗄️ **Everything, forever** | Conversations with full transcripts, daily recaps, insights, voice notes, todos, facts, places visited, photos and calendar briefs, saved in Bee's original format. Edits keep their earlier versions. Things you delete in Bee stay in your archive. |
-| ⚡ **Works when Bee is down** | Search and lists read from your own archive. |
-| 🧰 **33 tools for agents** | "What happened on Tuesday", "what did we decide about pricing", "add a todo", "where was I on Saturday". |
-| 🔒 **Yours alone** | It runs in your Cloudflare account. No third-party server ever sees your data. |
-| ☁️ **No computer needed** | It syncs from the cloud every 15 minutes, day and night. |
-| 🤝 **Agents set themselves up** | Give any agent your BeeCloud address and it finds the instructions, the MCP server and every tool there. The Gemini app and claude.ai sign in with a standard login page. |
+<table>
+<tr><td width="200">🗄️ <b>Everything, forever</b></td><td>Conversations with full transcripts, daily recaps, insights, voice notes, todos, facts, places visited, photos and calendar briefs, saved in Bee's original format. Edits keep their earlier versions. Things you delete in Bee stay in your archive.</td></tr>
+<tr><td width="200">⚡ <b>Works when Bee is down</b></td><td>Search and lists read from your own archive.</td></tr>
+<tr><td width="200">🧰 <b>33 tools for agents</b></td><td>"What happened on Tuesday", "what did we decide about pricing", "add a todo", "where was I on Saturday".</td></tr>
+<tr><td width="200">🔒 <b>Yours alone</b></td><td>It runs in your Cloudflare account. No third-party server ever sees your data.</td></tr>
+<tr><td width="200">☁️ <b>No computer needed</b></td><td>It syncs from the cloud every 15 minutes, day and night.</td></tr>
+<tr><td width="200">🤝 <b>Agents set themselves up</b></td><td>Give any agent your BeeCloud address and it finds the instructions, the MCP server and every tool there. The Gemini app and claude.ai sign in with a standard login page.</td></tr>
+</table>
 
 > [!NOTE]
 > BeeCloud is an independent open-source project. It is not affiliated with or endorsed by Amazon or Bee.
@@ -121,7 +121,7 @@ Reads come from your own copy, so the answer still comes back. If syncing breaks
 
 ## What you need
 
-| | |
+| You need | Notes |
 |---|---|
 | A Bee wearable | With the Bee phone app |
 | A Cloudflare account | The **Workers Paid plan ($5/month)** is what BeeCloud is built and tested on. The free plan's limits are likely too tight for the first import; it is untested. BeeCloud's own usage sits far inside what the paid plan includes. |
@@ -219,9 +219,9 @@ Ask your agent:
 | Read the raw archive | `list_archive`, `read_archive` |
 | Health and freshness | `get_status`, `sync_now` |
 
-Every tool, with arguments and examples: **[docs/GUIDE.md](docs/GUIDE.md)**.
-A prompt to paste into any agent: **[docs/AGENT-PROMPT.md](docs/AGENT-PROMPT.md)**.
-A skill for agents that load skills: **[docs/skill/bee-cloud/SKILL.md](docs/skill/bee-cloud/SKILL.md)**.
+- 📘 Every tool, with arguments and examples: **[docs/GUIDE.md](docs/GUIDE.md)**
+- 💬 A prompt to paste into any agent: **[docs/AGENT-PROMPT.md](docs/AGENT-PROMPT.md)**
+- 🧩 A skill for agents that load skills: **[docs/skill/bee-cloud/SKILL.md](docs/skill/bee-cloud/SKILL.md)**
 
 No MCP? Every tool is also a plain web link: `POST /api/tools/<tool name>` with a JSON body and the `Authorization: Bearer` header.
 
