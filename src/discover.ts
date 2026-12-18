@@ -78,6 +78,7 @@ const USAGE = `## How to answer
 - Transcripts are raw speech-to-text: speakers are often "Unknown" and wording can be garbled, so say so when a quote matters.
 - Lists are paged: pass \`next_cursor\` back as \`cursor\`.
 - Reads come from the archive, so they keep working when Bee itself is down.
+- Bee also records TV and background audio. Recordings the TV filter marks "likely TV" are not conversations the wearer had: don't quote them as things they said or decided. \`list_filtered\` shows the filter's calls.
 `;
 
 function toolsMarkdown(): string {
