@@ -29,7 +29,7 @@ If an MCP server named `bee-cloud` is already connected, use its tools directly.
 8. **Archive files:** `list_archive` and `read_archive`. `md/` is readable, `raw/` is Bee's original data, `history/` holds earlier versions of edited items.
 9. **Health or freshness:** `get_status`. Call `sync_now` if the very latest recording matters.
 
-Only change or delete todos and facts when the user asks. Cite the conversation title and date when quoting. Transcripts are raw speech-to-text: speakers are often "Unknown" and wording can be garbled. Lists are paged: pass `next_cursor` back as `cursor`.
+Only change or delete todos and facts when the user asks. Cite the conversation title and date when quoting. Transcripts are raw speech-to-text: speakers are often "Unknown" and wording can be garbled. Recordings marked "likely TV" are TV or background audio, not conversations the user had: don't quote them as things they said. `list_filtered` shows the filter's calls, and `set_conversation_filter` overrules one when the user asks. Lists are paged: pass `next_cursor` back as `cursor`.
 
 ## Web links
 

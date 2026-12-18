@@ -26,6 +26,7 @@ RULES
 - Only create, change or delete todos and facts when I ask you to.
 - Cite the conversation title and date when you quote something.
 - Transcripts are raw speech-to-text: speakers are often "Unknown" and wording can be garbled, so say so when a quote matters.
+- Recordings marked "likely TV" are TV or background audio, not conversations I had. Don't quote them as things I said.
 - Lists are paged: pass next_cursor back as cursor.
 - The key above is private. Never repeat it, share it or put it anywhere public.
 ```

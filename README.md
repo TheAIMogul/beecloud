@@ -15,6 +15,7 @@
   <a href="#set-up-in-about-five-minutes">Setup</a> ·
   <a href="#connect-your-ai">Connect your AI</a> ·
   <a href="#what-agents-can-do">Tools</a> ·
+  <a href="#the-tv-filter">TV filter</a> ·
   <a href="#beecloud-or-bees-own-mcp-server">vs. Bee's own MCP</a> ·
   <a href="#security-and-privacy">Security</a> ·
   <a href="docs/GUIDE.md">Full guide</a>
@@ -26,9 +27,10 @@
 
 - 🗄️ **Everything, forever:** Conversations with full transcripts, daily recaps, insights, voice notes, todos, facts, places visited, photos and calendar briefs, saved in Bee's original format. Edits keep their earlier versions. Things you delete in Bee stay in your archive.
 - ⚡ **Works when Bee is down:** Search and lists read from your own archive.
-- 🧰 **33 tools for agents:** "What happened on Tuesday", "what did we decide about pricing", "add a todo", "where was I on Saturday".
+- 🧰 **35 tools for agents:** "What happened on Tuesday", "what did we decide about pricing", "add a todo", "where was I on Saturday".
 - 🔒 **Yours alone:** It runs in your Cloudflare account. No third-party server ever sees your data.
 - ☁️ **No computer needed:** It syncs from the cloud every 15 minutes, day and night.
+- 📺 **Spots TV and background audio:** Bee records whatever plays nearby. A built-in filter marks recordings that are TV, radio or passing chatter so your agents don't mistake them for your conversations. You can switch it to hide them. Nothing is ever deleted.
 - 🤝 **Agents set themselves up:** Give any agent your BeeCloud address and it finds the instructions, the MCP server and every tool there. The Gemini app and claude.ai sign in with a standard login page.
 
 > [!NOTE]
@@ -215,6 +217,7 @@ Ask your agent:
 | Photos | `list_photos`, `get_photo` |
 | Today's calendar and email brief | `get_today_brief` |
 | Read the raw archive | `list_archive`, `read_archive` |
+| TV and background recordings: see the filter's calls, overrule one | `list_filtered`, `set_conversation_filter` |
 | Health and freshness | `get_status`, `sync_now` |
 
 - 📘 Every tool, with arguments and examples: **[docs/GUIDE.md](docs/GUIDE.md)**
@@ -222,6 +225,25 @@ Ask your agent:
 - 🧩 A skill for agents that load skills: **[docs/skill/bee-cloud/SKILL.md](docs/skill/bee-cloud/SKILL.md)**
 
 No MCP? Every tool is also a plain web link: `POST /api/tools/<tool name>` with a JSON body and the `Authorization: Bearer` header.
+
+---
+
+## The TV filter
+
+Bee hears everything near you, so a night with the news on can turn into an hour-long "conversation" full of anchors and ads. BeeCloud scores every finished recording and decides whether it was a real conversation or TV and background audio.
+
+- **What it looks at:** how much the wearer spoke and how often speakers traded turns, ad, news and sports wording in the transcript, Bee's own summary, speech pace, long quiet gaps and the time of day. The weights were learned from about 200 hand-labeled recordings and tested on months the model never saw, where it hid no real conversations.
+- **Safety rules come first.** If the wearer clearly took part, the recording is kept. If Bee heard the wearer or its summary mentions other people, the filter can only mark it "unsure", never hide it.
+- **Mixed recordings keep their real part.** A short call followed by an hour of TV stays, and in hide mode the TV stretch is cut from the transcript with a note saying so.
+- **Three modes**, set with the admin tool `set_filter_mode`:
+  - `flag` (the default): marks recordings "likely TV or background" or "unsure" in lists, search and day views. Nothing is hidden.
+  - `hide`: leaves likely TV out of lists, search and day views, and cuts background stretches from transcripts. Any tool takes `include_hidden: true` to see everything.
+  - `off`: no marks.
+- **Your call wins.** Ask any agent to keep or hide a recording (`set_conversation_filter`). Your choice is saved in the database and the archive, so it survives a rescore. `auto` hands it back to the filter.
+- **Nothing is deleted.** Bee's API can't delete recordings, and BeeCloud never removes anything from your archive.
+- **Weekly summary.** With `PUSHBULLET_TOKEN` set, your phone gets a weekly note with how many recordings the filter flagged.
+
+Start in `flag` mode for a week or two. Ask your agent for `list_filtered` with `show: "all"`. If nothing real is marked likely TV, switch to `hide`.
 
 ---
 
@@ -241,6 +263,7 @@ Bee's command-line tool includes an [MCP server](https://docs.bee.computer/docs/
 | Read and change todos and facts | ✅ | ✅ |
 | A key per agent, a password or app sign-in | ✅ | — |
 | Phone alerts, webhooks, plain web links | ✅ | ❌ |
+| Spots TV and background recordings | ✅ | ❌ |
 | Up to the second | Up to 15 minutes behind (`sync_now` for the latest) | ✅ live |
 | Your current location | ❌ places visited only | ✅ |
 | Bee chat threads ("ask Bee") | Saved once Bee opens them to your account | ✅ for Bee's test users |
@@ -259,6 +282,7 @@ flowchart LR
 
 - **Sync:** every 15 minutes BeeCloud asks Bee what changed and saves each item on its own, so one bad item never blocks the rest. Once a day it compares everything against Bee to catch anything missed or deleted.
 - **Archive:** `raw/` holds Bee's original JSON, `md/` holds readable versions, `history/` holds earlier versions of edited items.
+- **TV filter:** each finished conversation is scored as it's saved. `rescore_filter` scores the whole archive again.
 - **Search:** a full-text index in D1. If the database is ever lost, the `rebuild_index` tool rebuilds it from the bucket without calling Bee.
 - **Sign-in to Bee:** the setup page uses the same approval flow as Bee's official open-source command-line tool ([bee-cli](https://github.com/bee-computer/bee-cli)) and Bee's documented [developer API](https://docs.bee.computer/docs/api).
 
@@ -282,7 +306,7 @@ Set these as secrets on the Worker (Cloudflare dashboard → your Worker → Set
 | Secret | What it does |
 |---|---|
 | `ACCESS_PASSWORD` | One shared password agents can use instead of a key (agent access, never admin). Also accepted on the app sign-in page |
-| `PUSHBULLET_TOKEN` | Phone alerts through [Pushbullet](https://www.pushbullet.com/) when Bee rejects the key, syncing keeps failing, an item won't save, or nothing new arrives for 24 hours |
+| `PUSHBULLET_TOKEN` | Phone alerts through [Pushbullet](https://www.pushbullet.com/) when Bee rejects the key, syncing keeps failing, an item won't save, or nothing new arrives for 24 hours. Also sends the TV filter's weekly summary |
 | `ADMIN_TOKEN` | A fixed admin key. Also how you get back in if you lose the one from the setup page |
 | `BEE_TOKEN` | A Bee developer token, used instead of the one saved by the setup page |
 
@@ -349,6 +373,7 @@ That type-checks and runs the tests: the real Worker inside Cloudflare's local r
 | `src/sync.ts` | The sync engine |
 | `src/archive.ts` | How each kind of Bee data is stored and indexed |
 | `src/tools.ts` | Every tool, shared by MCP and the web links |
+| `src/noise.ts` | The TV and background filter |
 | `src/setup.ts`, `src/page.ts` | First-time setup and Bee sign-in |
 | `src/auth.ts` | Keys, the password and the lockout |
 | `src/oauth.ts` | App sign-in for the Gemini app and claude.ai |

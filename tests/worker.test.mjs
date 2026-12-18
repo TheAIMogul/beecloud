@@ -790,3 +790,90 @@ describe("sign-in for apps that can't send a key (Gemini app, claude.ai)", () =>
     }
   });
 });
+
+describe("TV filter", () => {
+  const T0 = Date.parse("2026-12-14T03:00:00Z"); // 10 pm in New York
+  const lines = (spec, start) => spec.map(([speaker, text, sec], i) => ({ speaker, text, spoken_at: start + (sec ?? i * 30) * 1000 }));
+  const tv = (id) => conv(id, {
+    start_time: T0, end_time: T0 + 40 * 60000, short_summary: "Evening News Roundup",
+    summary: "This was background TV news audio, not a conversation Alex took part in. The broadcast covered weather and commercials.",
+    transcriptions: [{ utterances: lines([["Unknown", "Good evening, I'm your anchor, coming up after the break"], ["Unknown", "side effects may include nausea, ask your doctor", 900], ["Unknown", "the forecast calls for a chance of rain", 1900]], T0) }],
+  });
+  const real = (id) => conv(id, {
+    start_time: T0 + 3600000, end_time: T0 + 3600000 + 10 * 60000, short_summary: "Pricing Call With Sam",
+    summary: "Alex met with Sam to settle pricing for the tour package.",
+    transcriptions: [{ utterances: lines([["Alex", "So what do you think of nine ninety-nine"], ["Unknown", "I think it works for the first month"], ["Alex", "Great, let's lock it in"], ["Unknown", "Done, I'll send the contract"]], T0 + 3600000) }],
+  });
+  const mixed = (id) => {
+    const s = T0 + 7200000;
+    return conv(id, {
+      start_time: s, end_time: s + 20 * 60000, short_summary: "Quick Call, Then Videos",
+      summary: "Alex took a quick call, then short-form video clips and TV played in the background.",
+      transcriptions: [{ utterances: lines([["Alex", "Hey, yes I can talk now", 0], ["Unknown", "Great, see you at noon", 20], ["Alex", "See you then", 40], ["Unknown", "breaking news tonight", 100], ["Unknown", "stay with us", 400], ["Unknown", "coming up next", 800], ["Unknown", "after the break", 1100]], s) }],
+    });
+  };
+  const seeded = (fn) => withWorker(async (w) => {
+    w.bee.conversations = [tv(901), real(902), mixed(903)];
+    await w.sync();
+    await fn(w);
+  });
+  const list = async (w, extra = {}) => (await w.tool("list_conversations", extra)).text;
+
+  test("every finished conversation is scored, and flag mode marks without hiding", seeded(async (w) => {
+    const rows = Object.fromEntries((await w.db.prepare("SELECT id, decision FROM noise").all()).results.map((r) => [r.id, r.decision]));
+    assert.equal(rows["901"], "hide");
+    assert.equal(rows["902"], "keep");
+    assert.equal(rows["903"], "keep", "a real call is kept even with TV after it");
+    const text = await list(w);
+    assert.match(text, /901.*likely TV or background/);
+    assert.doesNotMatch(text, /902.*likely TV/);
+    assert.match((await w.tool("get_conversation", { id: "901" })).text, /TV filter: likely TV or background audio/);
+    assert.match((await w.tool("get_conversation", { id: "903" })).text, /minutes of this recording look like background TV/);
+    const status = await (await w.api("/api/status")).json();
+    assert.equal(status.tvFilter.mode, "flag");
+  }));
+
+  test("hide mode leaves likely TV out of lists, search and the day, and cuts background stretches", seeded(async (w) => {
+    const agent = (await w.tool("create_key", { name: "agent" })).text;
+    assert.equal((await w.tool("set_filter_mode", { mode: "hide" }, agent)).status, 403, "agents can't change the mode");
+    assert.match((await w.tool("set_filter_mode", { mode: "hide" })).text, /now hide/);
+    assert.doesNotMatch(await list(w), /\b901\b/);
+    assert.match(await list(w, { include_hidden: true }), /901.*hidden by filter/);
+    assert.match((await w.tool("search_conversations", { query: "forecast" })).text, /No matches/);
+    assert.match((await w.tool("search_conversations", { query: "forecast", include_hidden: true })).text, /901/);
+    const day = (await w.tool("get_day", { date: "2026-12-13" })).text;
+    assert.doesNotMatch(day, /Evening News Roundup/);
+    assert.match(day, /1 likely TV or background recording hidden/);
+    const cut = (await w.tool("get_conversation", { id: "903" })).text;
+    assert.match(cut, /cut from this transcript/);
+    assert.match(cut, /See you then/);
+    assert.doesNotMatch(cut, /stay with us/);
+    assert.match((await w.tool("get_conversation", { id: "903", include_hidden: true })).text, /stay with us/);
+  }));
+
+  test("your own call wins, survives a rescore, and can be undone", seeded(async (w) => {
+    await w.tool("set_filter_mode", { mode: "hide" });
+    const agent = (await w.tool("create_key", { name: "agent" })).text;
+    assert.match((await w.tool("set_conversation_filter", { id: "901", verdict: "keep" }, agent)).text, /always kept/);
+    assert.match(await list(w), /\b901\b/);
+    assert.match((await w.tool("list_filtered", { show: "all" })).text, /^(?![\s\S]*901)/, "kept ones leave the filter list");
+    await w.db.prepare("DELETE FROM noise").run();
+    assert.match((await w.tool("rescore_filter")).text, /"done": true/);
+    assert.match(await list(w), /\b901\b/, "the override came back from the archive after the table was wiped");
+    await w.tool("set_conversation_filter", { id: "901", verdict: "auto" });
+    assert.doesNotMatch(await list(w), /\b901\b/);
+    assert.equal((await w.tool("set_conversation_filter", { id: "901", verdict: "maybe" })).status, 400);
+  }));
+
+  test("a weekly phone note says what the filter did, once", seeded(async (w) => {
+    const notes = () => w.bee.pushes.filter((p) => p.title === "Bee Cloud: TV filter");
+    await w.db.prepare("UPDATE noise SET ts = ?").bind(Date.now()).run();
+    await w.db.prepare("DELETE FROM kv WHERE key = 'last_filter_digest'").run();
+    const before = notes().length;
+    await w.sync();
+    assert.equal(notes().length, before + 1);
+    assert.match(notes().at(-1).body, /Flagged 1 likely TV recording .* Flag-only mode/);
+    await w.sync();
+    assert.equal(notes().length, before + 1, "at most once a week");
+  }));
+});

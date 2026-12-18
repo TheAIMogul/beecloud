@@ -1,12 +1,13 @@
 // One sync run: read Bee's change feed into a durable queue, drain the queue one item
 // at a time so a bad item only costs itself, then top up the types the feed doesn't cover.
-import { clear, raise } from "./alerts";
+import { clear, push, raise } from "./alerts";
 import { ItemType, Known, SPECS, TYPE_BY_DIR, ingest, loadKnown, signature, tombstone, writeSnapshots } from "./archive";
 import { BeeError, bee, beeResponse, beeToken, qs, walk } from "./bee";
 import { getKv, getTz, kvStatement, setKv } from "./db";
 import { DAY_MS, Env, HOUR_MS, Json } from "./env";
 import { addDays, dateKey } from "./format";
 import { BeeEvent, deliverDue, eventFor, queueEvents } from "./webhooks";
+import { filterMode, filterSummary, scoreConversation } from "./noise";
 
 // The lock is a heartbeat: a run renews it as it works, so a run that gets killed frees it within two minutes.
 const LOCK_MS = 120_000;
@@ -79,6 +80,10 @@ class Run {
     }
     const res = await ingest(this.env, type, raw, this.tz, { known });
     if (res.status === "same") return;
+    if (type === "conversation") {
+      // The TV filter never blocks the sync: a failure here only means the conversation isn't scored yet.
+      await scoreConversation(this.env, raw, this.tz).catch((e) => console.error("filter failed", res.id, e?.message));
+    }
     this.saved[type] = (this.saved[type] || 0) + 1;
     this.touched.add(type);
     const event = eventFor(type, res.status, res.id, SPECS[type].state?.(raw), res.prev?.state);
@@ -415,6 +420,7 @@ export async function runSync(env: Env, budgetMs: number): Promise<SyncReport> {
     else if (!pendingNow && (run.reconciled || (await getKv(env, "last_reconcile")))) await setKv(env, "webhooks_armed", 1);
     const webhooks = await deliverDue(env);
     await evaluateHealth(run, webhooks.failed);
+    await weeklyFilterDigest(env).catch((e) => console.error("filter digest failed", e?.message));
     return { saved: run.saved, deleted: run.deleted, failed: run.failed, pending: pendingNow, webhooks: webhooks.delivered, errors: run.errors, lastSync: new Date().toISOString() };
   } finally {
     await env.DB.prepare(`DELETE FROM kv WHERE key = 'sync_lock'`).run();
@@ -435,7 +441,9 @@ export async function rebuildIndex(env: Env, budgetMs: number, startAfter?: stri
       const type = TYPE_BY_DIR[o.key.split("/")[1]];
       const body = type ? await env.ARCHIVE.get(o.key) : null;
       if (body) {
-        await ingest(env, type, await body.json<Json>(), tz, { indexOnly: true });
+        const raw = await body.json<Json>();
+        await ingest(env, type, raw, tz, { indexOnly: true });
+        if (type === "conversation") await scoreConversation(env, raw, tz).catch(() => null);
         indexed++;
       }
       after = o.key;
@@ -444,4 +452,18 @@ export async function rebuildIndex(env: Env, budgetMs: number, startAfter?: stri
   } while (cursor);
   await writeSnapshots(env, ["fact", "todo"], tz);
   return { indexed, done: true, cursor: null };
+}
+
+// Once a week, a phone note on what the TV filter did. Silent when the filter is off.
+async function weeklyFilterDigest(env: Env): Promise<void> {
+  const mode = await filterMode(env);
+  if (mode === "off" || !(await due(env, "last_filter_digest", 7 * DAY_MS))) return;
+  const s = await filterSummary(env, Date.now() - 7 * DAY_MS);
+  if (!s.hidden && !s.review) {
+    await setKv(env, "last_filter_digest", Date.now());
+    return;
+  }
+  const verb = mode === "hide" ? "Hid" : "Flagged";
+  const body = `${verb} ${s.hidden} likely TV recording${s.hidden === 1 ? "" : "s"} (${(s.hiddenMinutes / 60).toFixed(1)} hours) this week. ${s.review} need${s.review === 1 ? "s" : ""} a look: ask any agent to "list filtered conversations".${mode === "flag" ? " Flag-only mode: nothing is hidden yet." : ""}`;
+  if (await push(env, "Bee Cloud: TV filter", body)) await setKv(env, "last_filter_digest", Date.now());
 }

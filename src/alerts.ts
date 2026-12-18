@@ -3,7 +3,7 @@
 import { getKv, setKv } from "./db";
 import { DAY_MS, Env } from "./env";
 
-async function push(env: Env, title: string, body: string): Promise<boolean> {
+export async function push(env: Env, title: string, body: string): Promise<boolean> {
   if (!env.PUSHBULLET_TOKEN) return false;
   try {
     const res = await fetch("https://api.pushbullet.com/v2/pushes", {

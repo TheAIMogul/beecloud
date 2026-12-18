@@ -596,6 +596,29 @@ Frequent places, with visit counts.
 #### `list_photos`, `get_photo`
 Photos synced to Bee. `list_photos` takes `limit`, `cursor`, `from` and `to`. `get_photo` returns the image itself as MCP image content; over REST, `GET /api/photos/<id>` returns the image file. There are none yet; this works as soon as one is taken.
 
+### TV and background filter
+
+Bee records whatever plays nearby. BeeCloud scores every finished conversation and marks the ones that look like TV, radio or passing chatter. In lists, search and day views a marked row ends with `likely TV or background` (or `hidden by filter: likely TV` in hide mode), and an uncertain one with `filter: unsure, maybe TV`. `get_conversation` adds a note at the top.
+
+**Don't treat a "likely TV" recording as a conversation the owner had.** Never quote it as something they said or decided.
+
+In `hide` mode, likely TV is left out of `list_conversations`, `search_conversations`, `search_all` and `get_day`, and background stretches are cut from `get_conversation` transcripts. Pass `include_hidden: true` to any of those tools to see everything.
+
+#### `list_filtered`
+The filter's calls.
+
+| Argument | Meaning |
+|---|---|
+| `show` | `review` (default: the unsure ones), `hidden` (likely TV) or `all` |
+| `days` | How far back, default 30 |
+
+#### `set_conversation_filter`
+Overrules the filter for one conversation. Only when the owner asks.
+```json
+{"name": "set_conversation_filter", "arguments": {"id": "10000123", "verdict": "keep"}}
+```
+`verdict` is `keep` (a real conversation), `hide` (TV or background) or `auto` (back to the filter's own call). The choice survives a rescore. Nothing is ever deleted.
+
 ### Archive and health
 
 #### `list_archive`
@@ -627,7 +650,8 @@ Health of the archive.
   "retrying": 0,
   "threadsAccess": "no",
   "unhandledFeedTypes": null,
-  "activeAlerts": []
+  "activeAlerts": [],
+  "tvFilter": { "mode": "flag", "last7Days": { "hidden": 2, "hiddenMinutes": 43, "review": 2, "kept": 15 } }
 }
 ```
 | Field | Meaning |
@@ -639,6 +663,7 @@ Health of the archive.
 | `pending`, `retrying` | Items waiting to be fetched, and how many failed at least once |
 | `threadsAccess` | Whether Bee lets this account use chat threads (see section 13) |
 | `activeAlerts` | Problems the owner has been alerted about and that haven't cleared |
+| `tvFilter` | The TV filter's mode, and its calls on the last 7 days of conversations |
 
 #### `list_external_access`
 Bee's log of outside services that read the owner's Bee data.
@@ -717,6 +742,8 @@ curl -s -X POST -H "Authorization: Bearer $KEY" "$BEE/api/sync"
 | "What's on my calendar today?" | `get_today_brief` |
 | "What did I say in my voice note?" | `list_voice_notes`, then `get_voice_note` |
 | "I just finished a meeting, what was it about?" | `sync_now`, then `list_conversations` with `limit: 1` |
+| "Was that really a conversation or just the TV?" | `list_filtered` with `show: "all"` |
+| "That wasn't TV, keep it" | `set_conversation_filter` with `verdict: "keep"` |
 | "Is this working?" | `get_status` |
 | Bee itself is down | Keep going; every read tool except neural search and `get_related_conversations` works from the archive |
 
@@ -845,6 +872,8 @@ These tools need the **admin key** (made on the setup page, or the `ADMIN_TOKEN`
 | `add_webhook`, `list_webhooks`, `remove_webhook`, `list_webhook_deliveries` | Send events to an address as new data arrives |
 | `rebuild_index` | Rebuild the search index from the archive alone, without calling Bee |
 | `send_test_alert` | Send a test alert to the owner's phone |
+| `set_filter_mode` | TV filter mode: `flag` (mark only, the default), `hide` or `off` |
+| `rescore_filter` | Score every archived conversation again, keeping the owner's own calls. Resumable: pass the returned `cursor` back |
 
 ### Webhooks, for anyone building a receiver
 - **Events:**

@@ -8,6 +8,7 @@ import { getKv, getTz } from "./db";
 import { Env, HttpError, Json, badRequest, notFound } from "./env";
 import { briefMarkdown, conversationMarkdown, dailyMarkdown, dateKey, factLine, fmtTime, insightMarkdown, journalMarkdown, todoLine } from "./format";
 import { fetchDetail, rebuildIndex, runSync } from "./sync";
+import { FilterRow, HIDDEN_SQL, Stretch, effective, filterMode, filterRow, filterSummary, hidingNow, marker, markers, rescoreAll, setFilterMode, setOverride } from "./noise";
 
 const HTTP_SYNC_BUDGET_MS = 25_000;
 
@@ -62,16 +63,18 @@ const PAGE_PROPS = {
 };
 const PLACE_PROP = { place: { type: "string", description: "Part of an address, such as Main St" } };
 const REMOVED_PROP = { include_removed: { type: "boolean", description: "Also include items that were deleted from Bee but are kept in the archive" } };
+const HIDDEN_PROP = { include_hidden: { type: "boolean", description: "Also include conversations the TV filter hides (likely TV or background audio)" } };
 const truthy = (v: any) => v === true || v === "true";
 const ID_PROP = { id: { type: "string" } };
 
 // ---------- Rendering ----------
 
-function conversationRow(r: Row, tz: string): string {
+function conversationRow(r: Row, tz: string, flag = ""): string {
   const m = metaOf(r);
   const parts = [r.id, fmtTime(r.ts, tz), r.title || "(no title)", `${m.utterances ?? "?"} utterances`, r.deleted_at ? "removed from Bee" : r.state || ""];
   if (r.minutes) parts.push(`${r.minutes} min`);
   if (r.place) parts.push(r.place);
+  if (flag) parts.push(flag);
   return `- ${parts.join(" | ")}`;
 }
 const visitRow = (r: Row, tz: string) => `- ${fmtTime(r.ts, tz)} | ${r.place || "(unknown place)"}${r.minutes ? ` | ${r.minutes} min` : ""} — id ${r.id}`;
@@ -93,11 +96,12 @@ export interface SearchHit extends Row {
   score: number;
 }
 
-export async function ftsSearch(env: Env, query: string, o: { types?: string[]; from?: string; to?: string; place?: string; limit: number; includeRemoved?: boolean }): Promise<SearchHit[]> {
+export async function ftsSearch(env: Env, query: string, o: { types?: string[]; from?: string; to?: string; place?: string; limit: number; includeRemoved?: boolean; hideFiltered?: boolean }): Promise<SearchHit[]> {
   const terms = query.match(/[\p{L}\p{N}_']+/gu)?.map((t) => `"${t.replace(/"/g, "")}"`) ?? [];
   if (!terms.length) throw badRequest("query needs at least one word");
   const where = ["items_fts MATCH ?"];
   if (!o.includeRemoved) where.push("i.deleted_at IS NULL");
+  if (o.hideFiltered) where.push(`(i.type != 'conversation' OR ${HIDDEN_SQL("i.id")})`);
   const filters: any[] = [];
   if (o.types?.length) {
     where.push(`i.type IN (${o.types.map(() => "?").join(",")})`);
@@ -168,7 +172,30 @@ async function status(env: Env): Promise<Json> {
     threadsAccess: values.threads_access ?? "not checked yet",
     unhandledFeedTypes: values.unhandled_feed_types ?? null,
     activeAlerts: Object.keys(values).filter((k) => k.startsWith("alert:")).map((k) => k.slice(6)),
+    tvFilter: { mode: await filterMode(env), last7Days: await filterSummary(env, Date.now() - 7 * 86_400_000) },
   };
+}
+
+// What the TV filter says about one conversation, and the transcript with background stretches cut in hide mode.
+async function filtered(env: Env, id: string, raw: Json, includeHidden: any): Promise<{ raw: Json; note: string }> {
+  const mode = await filterMode(env);
+  const row = mode === "off" ? null : await filterRow(env, id);
+  if (!row) return { raw, note: "" };
+  const v = effective(row);
+  const why = JSON.parse(row.reasons || "[]").join("; ");
+  const yours = row.override ? " (your call)" : "";
+  let note = "";
+  if (v === "hide") note = `> TV filter${yours}: likely TV or background audio, not a real conversation (${why}).${mode === "hide" ? " It is hidden from lists and search." : ""}\n\n`;
+  else if (v === "review") note = `> TV filter: unsure whether this is a real conversation (${why}).\n\n`;
+  const stretches: Stretch[] = JSON.parse(row.stretches || "[]");
+  if (v === "hide" || !stretches.length) return { raw, note };
+  const minutes = stretches.reduce((n, s) => n + s.minutes, 0);
+  if (mode !== "hide" || includeHidden === true || includeHidden === "true") {
+    return { raw, note: note + `> TV filter: ${Math.round(minutes)} minutes of this recording look like background TV.\n\n` };
+  }
+  const inside = (u: Json) => stretches.some((s) => Number(u.spoken_at) >= s.from && Number(u.spoken_at) <= s.to);
+  const trimmed = { ...raw, transcriptions: (raw.transcriptions || []).map((t: Json) => ({ ...t, utterances: (t.utterances || []).filter((u: Json) => !inside(u)) })) };
+  return { raw: trimmed, note: note + `> TV filter: ${Math.round(minutes)} minutes of background TV were cut from this transcript. Pass include_hidden to see everything.\n\n` };
 }
 
 async function brief(env: Env, a: Json): Promise<string> {
@@ -194,7 +221,11 @@ async function getDay(env: Env, a: Json): Promise<string> {
   const tz = await getTz(env);
   const day = dayOf(a.date, "date") ?? dateKey(Date.now(), tz);
   const { results } = await env.DB.prepare(`SELECT ${ROW_COLUMNS} FROM items WHERE day = ? AND deleted_at IS NULL ORDER BY ts`).bind(day).all<Row>();
-  const of = (t: ItemType) => results.filter((r) => r.type === t);
+  const mode = await filterMode(env);
+  const hiding = await hidingNow(env, a.include_hidden);
+  const flags = await markers(env, results.filter((r) => r.type === "conversation").map((r) => r.id));
+  const hiddenHere = results.filter((r) => r.type === "conversation" && hiding && flags.get(r.id) && effective(flags.get(r.id)!) === "hide");
+  const of = (t: ItemType) => results.filter((r) => r.type === t && !hiddenHere.includes(r));
   const out: string[] = [`# ${day}`, ""];
   const recap = of("daily")[0];
   const raw = recap ? await loadRaw(env, "daily", recap.id) : null;
@@ -204,8 +235,9 @@ async function getDay(env: Env, a: Json): Promise<string> {
   };
   section("Conversations", of("conversation"), (r) => {
     const summary = metaOf(r).summary;
-    return `${conversationRow(r, tz)}${summary && a.summaries !== false ? `\n  ${String(summary).replace(/\s+/g, " ").slice(0, 400)}` : ""}`;
+    return `${conversationRow(r, tz, marker(flags.get(r.id), mode))}${summary && a.summaries !== false ? `\n  ${String(summary).replace(/\s+/g, " ").slice(0, 400)}` : ""}`;
   });
+  if (hiddenHere.length) out.push(`(${hiddenHere.length} likely TV or background recording${hiddenHere.length === 1 ? "" : "s"} hidden by the filter; pass include_hidden to see ${hiddenHere.length === 1 ? "it" : "them"}.)`, "");
   section("Voice notes", of("journal"), (r) => noteRow(r, tz));
   section("Insights", of("insight"), (r) => `- ${r.title} — id ${r.id}`);
   section("Places visited", of("visit"), (r) => visitRow(r, tz));
@@ -230,7 +262,7 @@ export const TOOLS: Tool[] = [
   {
     name: "search_conversations",
     description: "Search the owner's Bee conversations (recorded meetings/talks). mode 'keyword' (default) searches the archive and works even if Bee is down; 'neural' uses Bee's meaning-based search. Returns conversation ids with summaries.",
-    properties: { query: { type: "string" }, mode: { type: "string", enum: ["keyword", "neural"] }, limit: { type: "number" }, from: PAGE_PROPS.from, to: PAGE_PROPS.to, ...PLACE_PROP, ...REMOVED_PROP },
+    properties: { query: { type: "string" }, mode: { type: "string", enum: ["keyword", "neural"] }, limit: { type: "number" }, from: PAGE_PROPS.from, to: PAGE_PROPS.to, ...PLACE_PROP, ...REMOVED_PROP, ...HIDDEN_PROP },
     required: ["query"],
     run: async (env, a) => {
       const query = text(a.query ?? a.q, "query");
@@ -248,19 +280,22 @@ export const TOOLS: Tool[] = [
           note = "> Bee's meaning-based search is unavailable; these are keyword matches from the archive.\n\n";
         }
       }
-      const hits = await ftsSearch(env, query, { types: ["conversation"], from: dayOf(a.from, "from"), to: dayOf(a.to, "to"), place: a.place, limit, includeRemoved: truthy(a.include_removed) });
+      const hits = await ftsSearch(env, query, { types: ["conversation"], from: dayOf(a.from, "from"), to: dayOf(a.to, "to"), place: a.place, limit, includeRemoved: truthy(a.include_removed), hideFiltered: await hidingNow(env, a.include_hidden) });
       if (!hits.length) return `${note}No matches.`;
-      return note + hits.map((h) => `## ${h.id}${h.title ? ` — ${h.title}` : ""} (${fmtTime(h.ts, tz)}, score ${Math.abs(h.score).toFixed(2)})\n${metaOf(h).summary || h.snip || ""}`).join("\n\n");
+      const mode = await filterMode(env);
+      const flags = await markers(env, hits.map((h) => h.id));
+      const tag = (id: string) => (marker(flags.get(id), mode) ? ` [${marker(flags.get(id), mode)}]` : "");
+      return note + hits.map((h) => `## ${h.id}${h.title ? ` — ${h.title}` : ""} (${fmtTime(h.ts, tz)}, score ${Math.abs(h.score).toFixed(2)})${tag(h.id)}\n${metaOf(h).summary || h.snip || ""}`).join("\n\n");
     },
   },
   {
     name: "search_all",
     description: "Keyword search across everything in the archive: conversations, recaps, insights, facts, todos and voice notes. Works even if Bee is down.",
-    properties: { query: { type: "string" }, types: { type: "array", items: { type: "string", enum: ["conversation", "daily", "insight", "fact", "todo", "journal", "suggestion", "visit"] } }, limit: { type: "number" }, from: PAGE_PROPS.from, to: PAGE_PROPS.to, ...PLACE_PROP, ...REMOVED_PROP },
+    properties: { query: { type: "string" }, types: { type: "array", items: { type: "string", enum: ["conversation", "daily", "insight", "fact", "todo", "journal", "suggestion", "visit"] } }, limit: { type: "number" }, from: PAGE_PROPS.from, to: PAGE_PROPS.to, ...PLACE_PROP, ...REMOVED_PROP, ...HIDDEN_PROP },
     required: ["query"],
     run: async (env, a) => {
       const types = typeof a.types === "string" ? a.types.split(",") : a.types;
-      const hits = await ftsSearch(env, text(a.query ?? a.q, "query"), { types, from: dayOf(a.from, "from"), to: dayOf(a.to, "to"), place: a.place, limit: limitOf(a.limit, 15, 50), includeRemoved: truthy(a.include_removed) });
+      const hits = await ftsSearch(env, text(a.query ?? a.q, "query"), { types, from: dayOf(a.from, "from"), to: dayOf(a.to, "to"), place: a.place, limit: limitOf(a.limit, 15, 50), includeRemoved: truthy(a.include_removed), hideFiltered: await hidingNow(env, a.include_hidden) });
       const tz = await getTz(env);
       return hits.length ? hits.map((h) => hitLine(h, tz)).join("\n\n") : "No matches.";
     },
@@ -268,24 +303,29 @@ export const TOOLS: Tool[] = [
   {
     name: "list_conversations",
     description: "List Bee conversations, newest first: id, time, title, length, place. Filter by date range, place and minimum length. Paginate with cursor.",
-    properties: { ...PAGE_PROPS, ...PLACE_PROP, ...REMOVED_PROP, min_minutes: { type: "number", description: "Only conversations at least this long" }, state: { type: "string", description: "Such as COMPLETED or CAPTURING" } },
+    properties: { ...PAGE_PROPS, ...PLACE_PROP, ...REMOVED_PROP, ...HIDDEN_PROP, min_minutes: { type: "number", description: "Only conversations at least this long" }, state: { type: "string", description: "Such as COMPLETED or CAPTURING" } },
     run: async (env, a) => {
       const minMinutes = a.min_minutes === undefined || a.min_minutes === "" ? undefined : Number(a.min_minutes);
       if (minMinutes !== undefined && !Number.isFinite(minMinutes)) throw badRequest("min_minutes must be a number");
-      const { rows, next } = await pageItems(env, "conversation", { ...pageOf(a), minMinutes, state: a.state, includeRemoved: truthy(a.include_removed) });
+      const hiding = await hidingNow(env, a.include_hidden);
+      const { rows, next } = await pageItems(env, "conversation", { ...pageOf(a), minMinutes, state: a.state, includeRemoved: truthy(a.include_removed), extraWhere: hiding ? HIDDEN_SQL("id") : undefined });
       const tz = await getTz(env);
-      return (rows.map((r) => conversationRow(r, tz)).join("\n") || "No conversations.") + more(next);
+      const mode = await filterMode(env);
+      const flags = await markers(env, rows.map((r) => r.id));
+      return (rows.map((r) => conversationRow(r, tz, marker(flags.get(r.id), mode))).join("\n") || "No conversations.") + more(next);
     },
   },
   {
     name: "get_conversation",
     description: "Get one Bee conversation as markdown: summary, takeaways, action items, and (by default) the full timestamped transcript. Still works for conversations later deleted from Bee.",
-    properties: { ...ID_PROP, include_transcript: { type: "boolean" } },
+    properties: { ...ID_PROP, include_transcript: { type: "boolean" }, ...HIDDEN_PROP },
     required: ["id"],
     run: async (env, a) => {
-      const { raw, note } = await conversationRaw(env, numericId(a.id));
+      const id = numericId(a.id);
+      const { raw, note } = await conversationRaw(env, id);
       const include = a.include_transcript !== false && a.include_transcript !== "false";
-      return note + conversationMarkdown(raw, await getTz(env), include);
+      const { raw: shown, note: filterNote } = await filtered(env, id, raw, a.include_hidden);
+      return note + filterNote + conversationMarkdown(shown, await getTz(env), include);
     },
   },
   {
@@ -298,7 +338,7 @@ export const TOOLS: Tool[] = [
   {
     name: "get_day",
     description: "Everything for one date in a single call: recap, conversations, voice notes, insights, places visited, calendar, photos, new todos and facts. Defaults to today.",
-    properties: { date: { type: "string", description: "YYYY-MM-DD" }, summaries: { type: "boolean", description: "Include each conversation's summary (default true)" } },
+    properties: { date: { type: "string", description: "YYYY-MM-DD" }, summaries: { type: "boolean", description: "Include each conversation's summary (default true)" }, ...HIDDEN_PROP },
     run: (env, a) => getDay(env, a),
   },
   // Read: everything else
@@ -457,6 +497,48 @@ export const TOOLS: Tool[] = [
       if (!o) throw notFound(`No archived file at ${key}`);
       return o.text();
     },
+  },
+  {
+    name: "list_filtered",
+    description: "The TV filter's calls: conversations it thinks are TV or background audio, and the unsure ones that need a human look. show='review' (default), 'hidden' or 'all'.",
+    properties: { show: { type: "string", enum: ["review", "hidden", "all"] }, days: { type: "number", description: "How far back, default 30" } },
+    run: async (env, a) => {
+      const show = a.show || "review";
+      const since = Date.now() - limitOf(a.days, 30, 400) * 86_400_000;
+      const want = show === "all" ? ["hide", "review"] : [show === "hidden" ? "hide" : "review"];
+      const { results } = await env.DB.prepare(
+        `SELECT n.id, n.score, n.decision, n.override, n.reasons, n.stretches, i.ts, i.title, i.minutes FROM noise n JOIN items i ON i.type = 'conversation' AND i.id = n.id
+         WHERE n.ts >= ? AND COALESCE(n.override, n.decision) IN (${want.map(() => "?").join(",")}) ORDER BY n.ts DESC LIMIT 200`,
+      ).bind(since, ...want).all<FilterRow & { title: string; minutes: number }>();
+      const tz = await getTz(env);
+      const mode = await filterMode(env);
+      const head = `# TV filter (${mode} mode)\n\nSet one with set_conversation_filter: keep, hide, or auto to undo.\n`;
+      if (!results.length) return `${head}\nNothing here.`;
+      return head + "\n" + results.map((r) => `- ${r.id} | ${fmtTime(r.ts, tz)} | ${r.title || "(no title)"} | ${r.minutes ?? "?"} min | ${effective(r) === "hide" ? "likely TV" : "unsure"}${r.override ? " (your call)" : ` (score ${r.score})`}\n  ${JSON.parse(r.reasons || "[]").join("; ")}`).join("\n");
+    },
+  },
+  {
+    name: "set_conversation_filter",
+    scope: "write",
+    description: "Override the TV filter for one conversation: keep (a real conversation), hide (TV or background), or auto (back to the filter's own call). Nothing is ever deleted.",
+    properties: { ...ID_PROP, verdict: { type: "string", enum: ["keep", "hide", "auto"] } },
+    required: ["id", "verdict"],
+    run: async (env, a) => setOverride(env, numericId(a.id), String(a.verdict)),
+  },
+  {
+    name: "set_filter_mode",
+    scope: "admin",
+    description: "TV filter mode: flag (mark likely TV, hide nothing), hide (leave likely TV out of lists, search and day summaries, and cut background stretches from transcripts), or off.",
+    properties: { mode: { type: "string", enum: ["flag", "hide", "off"] } },
+    required: ["mode"],
+    run: async (env, a) => `TV filter mode is now ${await setFilterMode(env, String(a.mode))}.`,
+  },
+  {
+    name: "rescore_filter",
+    scope: "admin",
+    description: "Run the TV filter again over every archived conversation (after a filter update). Your own keep/hide calls are kept. Resumable: pass the returned cursor.",
+    properties: { cursor: { type: "string" } },
+    run: async (env, a) => JSON.stringify(await rescoreAll(env, HTTP_SYNC_BUDGET_MS, a.cursor || undefined), null, 2),
   },
   {
     name: "get_status",

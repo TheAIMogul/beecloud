@@ -280,6 +280,7 @@ export interface PageQuery {
   limit: number;
   cursor?: string;
   includeRemoved?: boolean; // also show items that are gone from Bee but kept here
+  extraWhere?: string; // an extra SQL condition, such as the TV filter's
 }
 
 // Newest first, with a cursor that stays stable as new items arrive.
@@ -287,6 +288,7 @@ export async function pageItems(env: Env, type: ItemType, q: PageQuery): Promise
   const where = ["type = ?"];
   const args: any[] = [type];
   if (!q.includeRemoved) where.push("deleted_at IS NULL");
+  if (q.extraWhere) where.push(q.extraWhere);
   const add = (sql: string, ...vals: any[]) => {
     where.push(sql);
     args.push(...vals);
